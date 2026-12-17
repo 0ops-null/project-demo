@@ -1,0 +1,663 @@
+stages:
+  - pull 
+  - infra_plan
+  - infra_apply
+  - infra_provisioning
+  - validate_Dockerfiles
+  - build_services
+  - build_notify
+  - deploy_app_plan
+  - deploy_app_apply
+  - test_app
+  - notify
+
+before_script:
+  - export TF_VAR_minio_endpoint="$MINIO_ENDPOINT"
+  - export TF_VAR_minio_access_key="$MINIO_ACCESS_KEY"
+  - export TF_VAR_minio_secret_key="$MINIO_SECRET_KEY"
+  - export TF_VAR_minio_bucket="$MINIO_BUCKET"
+
+variables:
+  GIT_STRATEGY: none
+  ANSIBLE_STDOUT_CALLBACK: debug
+  ANSIBLE_ROLES_PATH: ansible/roles
+  WORKDIR: /root/k8s-demo
+  TZ: "Europe/Minsk"
+
+
+pre_deploy:
+  stage: pull
+  image:
+    name: my-iac-image:v4
+    entrypoint: [""]
+  tags:
+    - iac-runner
+  rules:
+  - when: always
+  needs: []      
+  script:
+    - date
+    - cat /etc/timezone || true
+    - set -x
+    - sleep 2
+    - cd $WORKDIR
+    - git fetch --all
+    - git reset --hard origin/$CI_COMMIT_REF_NAME
+
+terraform_plan:
+  stage: infra_plan
+  image:
+    name: my-iac-image:v4
+    entrypoint: [""]
+  tags:
+    - iac-runner
+  rules:
+    - when: manual
+  needs: []
+  script:
+    - set -x
+    - cd $WORKDIR
+#    - export TF_LOG=DEBUG
+    - git fetch --all
+    - git reset --hard origin/$CI_COMMIT_REF_NAME
+#    - terraform init -upgrade
+    - terraform init -input=false
+    - terraform fmt -recursive
+    - terraform fmt -check -recursive
+    - terraform validate
+    - terraform plan -var-file="terraform.tfvars.json" -detailed-exitcode -out=tfplan || true
+  allow_failure: false
+
+terraform_apply:
+  stage: infra_apply
+  image:
+    name: my-iac-image:v4
+    entrypoint: [""]
+  tags:
+    - iac-runner
+  rules:
+    - when: manual
+  needs: []
+  script:
+    - set -x
+    - cd $WORKDIR
+    - git fetch --all
+    - git reset --hard origin/$CI_COMMIT_REF_NAME
+    - terraform init -input=false
+    - terraform plan -var-file="terraform.tfvars.json" -detailed-exitcode -out=tfplan || true
+    - |
+      if [ -f tfplan ]; then
+        terraform apply -auto-approve tfplan
+        sleep 60
+        bash ./pars.sh || true
+      else
+        echo "No changes detected by Terraform, skipping apply."
+        bash ./pars.sh || true
+      fi
+  allow_failure: false
+
+terraform_destroy:
+  stage: infra_apply
+  image:
+    name: my-iac-image:v4
+    entrypoint: [""]
+  tags:
+    - iac-runner
+  rules:
+    - when: manual
+  needs: []
+  script:
+    - set -x
+    - cd $WORKDIR
+    - terraform destroy -var-file="terraform.tfvars.json" -auto-approve
+  allow_failure: false
+
+deploy_ansible:
+  stage: infra_provisioning
+  image:
+    name: my-iac-image:v4
+    entrypoint: [""]
+  tags:
+    - iac-runner
+  rules:
+    - changes:
+        - ansible/inventory.yml
+      when: on_success
+    - when: manual
+  needs: []  
+  # needs: 
+  #   - job: terraform_apply
+  #     optional: true
+  script:
+    - set -x
+    - cd "$WORKDIR"
+    - git fetch --all
+    - git reset --hard "origin/$CI_COMMIT_REF_NAME"
+    # - |
+    #   for ip in $(ansible-inventory -i ansible/inventory.yml --vault-password-file ansible/vault_pass.txt --list | \
+    #     python3 -c '
+    #   import sys, json
+    #   data = json.load(sys.stdin)
+    #   for group in ("k8s_masters", "k8s_workers"):
+    #       for host in data.get(group, {}).get("hosts", []):
+    #           print(data["_meta"]["hostvars"][host]["ansible_host"])
+    #   '); do
+    #     echo "Rotating SSH host key for $ip"
+
+    #     ssh-keygen -R "$ip" -f /root/.ssh/known_hosts || true
+    #     ssh-keyscan -H "$ip" >> /root/.ssh/known_hosts
+    #   done
+    - cd ansible
+    - export ANSIBLE_ROLES_PATH="$PWD/roles"
+    - export ANSIBLE_STDOUT_CALLBACK=debug
+    - ansible-playbook -i inventory.yml playbook.yml --vault-password-file ./vault_pass.txt
+  allow_failure: true
+
+
+validate:
+  stage: validate_Dockerfiles
+  image: alpine:3.25
+  tags:
+    - iac-runner
+  variables:
+    GIT_STRATEGY: fetch
+  rules:
+    - when: manual
+  needs: []
+  allow_failure: false
+  script:
+    - |
+      set -e
+
+      echo "Validating Robot Shop..."
+
+      for dir in mongo catalogue user cart mysql shipping ratings payment dispatch web fluentd load-gen; do
+        FILE="robot-shop/$dir/Dockerfile"
+
+        if [ ! -f "$FILE" ]; then
+          echo "ERROR: $FILE not found"
+          exit 1
+        fi
+
+        echo "OK: $FILE"
+      done
+
+      echo "All 12 Dockerfiles found successfully"
+
+hadolint:
+  stage: validate_Dockerfiles
+  image: hadolint/hadolint:latest-alpine
+  tags:
+    - iac-runner
+  variables:
+    GIT_STRATEGY: fetch
+  rules:
+    - when: manual
+  needs: []
+  allow_failure: false
+  script:
+    - |
+      set -e
+
+      echo "Running Hadolint on Robot Shop Dockerfiles..."
+
+      find robot-shop -name "Dockerfile" -type f -print0 | while IFS= read -r -d '' file; do
+        echo "Checking: $file"
+        hadolint "$file"
+      done
+
+      echo "All Dockerfiles passed Hadolint!"
+
+
+.build_template:
+  stage: build_services
+  rules:
+    - when: manual
+  needs: []
+  allow_failure: false
+
+  image:
+    name: gcr.io/kaniko-project/executor:v1.24.0-debug
+    entrypoint: [""]
+
+  tags:
+    - iac-runner
+  
+  variables:
+    GIT_STRATEGY: clone
+
+  before_script:
+    - mkdir -p /kaniko/.docker
+    - |
+      printf '{"auths":{"%s":{"username":"%s","password":"%s"}}}' \
+        "$CI_REGISTRY" "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" \
+        > /kaniko/.docker/config.json
+
+  script:
+    - |
+      CONTEXT_DIR="$CI_PROJECT_DIR/robot-shop/$CONTEXT"
+
+      echo "Building image: $IMAGE"
+      echo "Build context: $CONTEXT_DIR"
+      echo "Dockerfile: $CONTEXT_DIR/Dockerfile"
+
+      ls -la "$CONTEXT_DIR"
+
+      test -f "$CONTEXT_DIR/Dockerfile" || {
+        echo "ERROR: Dockerfile not found!"
+        exit 1
+      }
+
+      /kaniko/executor \
+        --context "$CONTEXT_DIR" \
+        --dockerfile "$CONTEXT_DIR/Dockerfile" \
+        --destination "$CI_REGISTRY_IMAGE/$IMAGE:$CI_COMMIT_SHORT_SHA" \
+        --cache=true \
+        --cache-repo="$CI_REGISTRY_IMAGE/cache/$IMAGE" \
+        $BUILD_ARGS
+
+
+
+build_mongodb:
+  extends: .build_template
+  variables:
+    CONTEXT: mongo
+    IMAGE: rs-mongodb
+
+build_catalogue:
+  extends: .build_template
+  variables:
+    CONTEXT: catalogue
+    IMAGE: rs-catalogue
+
+build_user:
+  extends: .build_template
+  variables:
+    CONTEXT: user
+    IMAGE: rs-user
+
+build_cart:
+  extends: .build_template
+  variables:
+    CONTEXT: cart
+    IMAGE: rs-cart
+
+build_mysql:
+  extends: .build_template
+  variables:
+    CONTEXT: mysql
+    IMAGE: rs-mysql-db
+
+build_shipping:
+  extends: .build_template
+  variables:
+    CONTEXT: shipping
+    IMAGE: rs-shipping
+
+build_ratings:
+  extends: .build_template
+  variables:
+    CONTEXT: ratings
+    IMAGE: rs-ratings
+
+build_payment:
+  extends: .build_template
+  variables:
+    CONTEXT: payment
+    IMAGE: rs-payment
+
+build_dispatch:
+  extends: .build_template
+  variables:
+    CONTEXT: dispatch
+    IMAGE: rs-dispatch
+
+build_web:
+  extends: .build_template
+  variables:
+    CONTEXT: web
+    IMAGE: rs-web
+    BUILD_ARGS: "--build-arg KEY=$INSTANA_AGENT_KEY"
+
+build_fluentd:
+  extends: .build_template
+  variables:
+    CONTEXT: fluentd
+    IMAGE: rs-fluentd
+
+build_loadgen:
+  extends: .build_template
+  variables:
+    CONTEXT: load-gen
+    IMAGE: rs-load-gen
+
+notify_build_success:
+  stage: build_notify
+  image: curlimages/curl:8.24.0
+  tags:
+    - iac-runner
+  needs:
+    - build_mongodb
+    - build_catalogue
+    - build_user
+    - build_cart
+    - build_mysql
+    - build_shipping
+    - build_ratings
+    - build_payment
+    - build_dispatch
+    - build_web
+    - build_fluentd
+    - build_loadgen
+  when: on_success
+  allow_failure: true
+  script:
+    - |
+      MESSAGE="🚀 BUILD SUCCESS
+
+      All 12 services successfully built and pushed to GitLab Registry!
+
+      Project: ${CI_PROJECT_NAME}
+      Branch: ${CI_COMMIT_REF_NAME}
+      Commit: ${CI_COMMIT_SHORT_SHA}
+      Registry: ${CI_REGISTRY_IMAGE}
+
+      Pipeline: ${CI_PIPELINE_URL}"
+
+      curl --fail --silent --show-error \
+        -X POST \
+        "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+        --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+        --data-urlencode "text=${MESSAGE}"
+
+
+notify_build_failure:
+  stage: build_notify
+  image: curlimages/curl:8.24.0
+  tags:
+    - iac-runner
+  needs:
+    - build_mongodb
+    - build_catalogue
+    - build_user
+    - build_cart
+    - build_mysql
+    - build_shipping
+    - build_ratings
+    - build_payment
+    - build_dispatch
+    - build_web
+    - build_fluentd
+    - build_loadgen
+  when: on_failure
+  allow_failure: true
+  script:
+    - |
+      MESSAGE="🚨 BUILD FAILED
+
+      One or more services failed to build or push!
+
+      Project: ${CI_PROJECT_NAME}
+      Branch: ${CI_COMMIT_REF_NAME}
+      Commit: ${CI_COMMIT_SHORT_SHA}
+
+      Check failed jobs in GitLab pipeline:
+
+      ${CI_PIPELINE_URL}
+
+      Registry: ${CI_REGISTRY_IMAGE}"
+
+      curl --fail --silent --show-error \
+        -X POST \
+        "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+        --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+        --data-urlencode "text=${MESSAGE}"
+
+
+k8s-app_plan:
+  stage: deploy_app_plan
+  image:
+    name: my-iac-image:v4
+    entrypoint: [""]
+  tags:
+    - iac-runner
+  rules:
+    - when: manual
+  needs: []
+  script:
+    - set -x
+    - cd $WORKDIR
+#    - rm -rf robot-shop
+#    - git clone --depth 1 https://github.com/instana/robot-shop.git robot-shop || true
+    - ls -la robot-shop/K8s/helm
+    - cd k8s
+#    - export TF_LOG=DEBUG
+    - git fetch --all
+    - git reset --hard origin/$CI_COMMIT_REF_NAME
+    - terraform init -upgrade
+    - terraform init -input=false
+    - terraform fmt -recursive
+    - terraform fmt -check -recursive
+    - terraform validate
+    - helm list -n kube-system
+    - |
+        if terraform state list | grep -q '^helm_release.metrics_server$'; then
+          echo "Metrics Server is already in Terraform state. Skipping import."
+
+        elif helm status metrics-server -n kube-system >/dev/null 2>&1; then
+          echo "Metrics Server exists in Helm but is not in Terraform state. Importing..."
+          terraform import helm_release.metrics_server kube-system/metrics-server
+
+        else
+          echo "Metrics Server does not exist in Terraform state or Helm."
+          echo "Skipping import. Terraform will create it during apply."
+        fi
+    - |
+        if terraform state list | grep -q '^helm_release.cilium$'; then
+          echo "Cilium is already in Terraform state. Skipping import."
+
+        elif helm status cilium -n kube-system >/dev/null 2>&1; then
+          echo "Cilium exists in Helm but is not in Terraform state. Importing..."
+          terraform import helm_release.cilium kube-system/cilium
+
+        else
+          echo "Cilium does not exist in Terraform state or Helm."
+          echo "Skipping import. Terraform will create it during apply."
+        fi
+    - terraform plan -out=tfplan
+  allow_failure: false
+
+
+k8s-app_apply:
+  stage: deploy_app_apply
+  image:
+    name: my-iac-image:v4
+    entrypoint: [""]
+  tags:
+    - iac-runner
+  rules:
+    - when: manual
+  needs: []
+  script:
+    - set -x
+    - cd $WORKDIR/k8s
+    - git fetch --all
+    - git reset --hard origin/$CI_COMMIT_REF_NAME
+    - terraform init -input=false
+    - terraform plan -detailed-exitcode -out=tfplan || true
+    - |
+      if [ -f tfplan ]; then
+        terraform apply -auto-approve tfplan
+      else
+        echo "No changes detected by Terraform, skipping apply."
+      fi
+    - kubectl get pods -n otus -o wide
+    - kubectl get pods -n monitoring -o wide  
+  allow_failure: false
+
+k8s-app_destroy:
+  stage: deploy_app_apply
+  image:
+    name: my-iac-image:v4
+    entrypoint: [""]
+  tags:
+    - iac-runner
+  rules:
+    - when: manual
+  needs: []
+  script:
+    - set -x
+    - cd "$WORKDIR/k8s"
+    - terraform destroy -auto-approve
+#    - rm -f terraform.tfstate*
+  allow_failure: false
+
+tests:
+  stage: test_app
+  image:
+    name: my-iac-image:v4
+    entrypoint: [""]
+  tags:
+    - iac-runner
+  rules:
+    - when: manual
+  needs: []
+  # needs:
+  #   - k8s-app_apply
+  script:
+    - |
+      echo "Testing application..."
+
+      URL=$(kubectl get svc web -n otus -o jsonpath='{.status.loadBalancer.ingress[0].ip}:{.spec.ports[0].port}')
+
+      echo "Application URL: http://$URL"
+
+      echo "=== Application response ==="
+      curl \
+        --fail \
+        --silent \
+        --show-error \
+        --max-time 10 \
+        "http://$URL"
+
+      echo
+      echo "=== Application health check ==="
+
+      HTTP_CODE=$(curl \
+        --silent \
+        --show-error \
+        --output /dev/null \
+        --write-out "%{http_code}" \
+        --max-time 10 \
+        "http://$URL")
+
+      echo "HTTP status: $HTTP_CODE"
+
+      if [ "$HTTP_CODE" != "200" ]; then
+        echo "ERROR: Application is not healthy"
+        exit 1
+      fi
+
+      echo "Application is healthy"
+
+after_script:
+  - |
+    if [ "$CI_JOB_NAME" = "pre_deploy" ] || \
+       [ "$CI_JOB_NAME" = "notify_build_success" ] || \
+       [ "$CI_JOB_NAME" = "notify_build_failure" ] || \
+       [ "$CI_JOB_NAME" = "notify_pipeline_success" ] || \
+       [ "$CI_JOB_NAME" = "notify_pipeline_failure" ]; then
+      exit 0
+    fi
+
+    if ! command -v curl >/dev/null 2>&1; then  
+      if command -v apk >/dev/null 2>&1; then
+        apk add --no-cache curl
+      fi
+    fi
+
+    if ! command -v curl >/dev/null 2>&1; then
+      echo "ERROR: curl is not installed"
+      exit 0
+    fi
+
+    STATUS="${CI_JOB_STATUS}"
+
+    case "$STATUS" in
+      success)
+        EMOJI="✅"
+        ;;
+      failed)
+        EMOJI="❌"
+        ;;
+      canceled)
+        EMOJI="⚠️"
+        ;;
+      *)
+        EMOJI="ℹ️"
+        ;;
+    esac
+
+    MESSAGE="${EMOJI} GitLab CI: ${CI_JOB_NAME}
+
+    Project: ${CI_PROJECT_NAME}
+    Branch: ${CI_COMMIT_REF_NAME}
+    Commit: ${CI_COMMIT_SHORT_SHA}
+    Status: ${STATUS}
+    Pipeline: ${CI_PIPELINE_URL}
+    Job: ${CI_JOB_URL}"
+
+    curl -sS -X POST \
+      "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+      --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+      --data-urlencode "text=${MESSAGE}" \
+      || echo "Telegram notification failed"
+
+notify_pipeline_success:
+  stage: notify
+  image: curlimages/curl:8.24.0
+  tags:
+    - iac-runner
+  when: on_success
+  allow_failure: true
+  script:
+    - |
+      MESSAGE="🚀 DEPLOYMENT SUCCESS
+
+      Project: ${CI_PROJECT_NAME}
+      Branch: ${CI_COMMIT_REF_NAME}
+      Commit: ${CI_COMMIT_SHORT_SHA}
+
+      Pipeline completed successfully!
+
+      ${CI_PIPELINE_URL}"
+
+      curl -sS -X POST \
+        "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+        --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+        --data-urlencode "text=${MESSAGE}"
+
+
+notify_pipeline_failure:
+  stage: notify
+  image: curlimages/curl:8.24.0
+  tags:
+    - iac-runner
+  when: on_failure
+  allow_failure: true
+  script:
+    - |
+      MESSAGE="🚨 PIPELINE FAILED
+
+      Project: ${CI_PROJECT_NAME}
+      Branch: ${CI_COMMIT_REF_NAME}
+      Commit: ${CI_COMMIT_SHORT_SHA}
+
+      Pipeline failed!
+
+      ${CI_PIPELINE_URL}"
+
+      curl -sS -X POST \
+        "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+        --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+        --data-urlencode "text=${MESSAGE}"

@@ -1,0 +1,110 @@
+---
+# ============================================================
+# Prepare local storage directorys
+# ============================================================
+
+- name: Create Robot Shop Redis storage directory
+  ansible.builtin.file:
+    path: /var/lib/kubernetes/robot-shop-redis
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Create Loki storage directory
+  ansible.builtin.file:
+    path: /var/lib/kubernetes/loki
+    state: directory
+    owner: 10001
+    group: 10001
+    mode: "0750"
+
+# ============================================================
+# Prepare Longhorn prerequisites
+# ============================================================
+
+- name: Install Longhorn required packages
+  ansible.builtin.apt:
+    name:
+      - open-iscsi
+      - nfs-common
+      - cryptsetup
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Enable and start iSCSI daemon
+  ansible.builtin.systemd:
+    name: iscsid
+    enabled: true
+    state: started
+
+- name: Load dm_crypt kernel module
+  community.general.modprobe:
+    name: dm_crypt
+    state: present
+
+- name: Configure dm_crypt module loading at boot
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/longhorn.conf
+    content: "dm_crypt\n"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Disable multipathd service
+  ansible.builtin.systemd:
+    name: multipathd
+    enabled: false
+    state: stopped
+
+- name: Disable multipathd socket
+  ansible.builtin.systemd:
+    name: multipathd.socket
+    enabled: false
+    state: stopped
+  failed_when: false
+
+- name: Check multipathd status
+  ansible.builtin.command:
+    cmd: systemctl is-active multipathd
+  register: multipathd_status
+  changed_when: false
+  failed_when: multipathd_status.stdout != "inactive"
+  
+     
+# ============================================================
+# Check whether worker already joined
+# ============================================================
+
+- name: Check kubelet configuration
+  ansible.builtin.stat:
+    path: /etc/kubernetes/kubelet.conf
+  register: kubelet_config
+
+
+# ============================================================
+# Join cluster
+# ============================================================
+
+- name: Join worker to Kubernetes cluster
+  ansible.builtin.command:
+    cmd: >
+      {{ hostvars[groups['k8s_masters'][0]].kubeadm_worker_join_command }}
+      --cri-socket={{ containerd_socket }}
+  when:
+    - not kubelet_config.stat.exists
+    - hostvars[groups['k8s_masters'][0]].kubeadm_worker_join_command is defined
+  register: kubeadm_join_result
+  changed_when: true
+
+
+# ============================================================
+# Ensure kubelet is running
+# ============================================================
+
+- name: Enable kubelet
+  ansible.builtin.systemd:
+    name: kubelet
+    enabled: true
+    state: started

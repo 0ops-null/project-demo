@@ -1,0 +1,57 @@
+
+---
+- name: Ensure known_hosts directory exists
+  ansible.builtin.file:
+    path: "{{ ssh_known_hosts_file | dirname }}"
+    state: directory
+    mode: "0700"
+  delegate_to: localhost
+  run_once: true
+
+- name: Ensure known_hosts file exists
+  ansible.builtin.file:
+    path: "{{ ssh_known_hosts_file }}"
+    state: touch
+    mode: "0600"
+  delegate_to: localhost
+  run_once: true
+
+- name: Get current SSH host keys
+  ansible.builtin.command:
+    argv:
+      - ssh-keyscan
+      - -T
+      - "5"
+      - -H
+      - -t
+      - "{{ ssh_key_types }}"
+      - "{{ ansible_host | default(inventory_hostname) }}"
+  delegate_to: localhost
+  register: current_host_keys
+  changed_when: false
+  failed_when: current_host_keys.rc != 0 or current_host_keys.stdout == ""
+
+- name: Remove old SSH host keys
+  ansible.builtin.command:
+    argv:
+      - ssh-keygen
+      - -R
+      - "{{ ansible_host | default(inventory_hostname) }}"
+      - -f
+      - "{{ ssh_known_hosts_file }}"
+  delegate_to: localhost
+  register: remove_old_keys
+  changed_when: "'updated' in remove_old_keys.stdout"
+  failed_when: false
+  throttle: 1
+
+- name: Add current SSH host keys
+  ansible.builtin.lineinfile:
+    path: "{{ ssh_known_hosts_file }}"
+    line: "{{ item }}"
+    state: present
+    create: true
+    mode: "0600"
+  loop: "{{ current_host_keys.stdout_lines }}"
+  delegate_to: localhost
+  throttle: 1

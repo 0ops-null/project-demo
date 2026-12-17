@@ -1,0 +1,118 @@
+---
+- name: Установить необходимые пакеты
+  ansible.builtin.apt:
+    name:
+      - apt-transport-https
+      - ca-certificates
+      - curl
+      - gnupg
+      - lsb-release
+    state: present
+    update_cache: yes
+
+- name: Detect OS
+  ansible.builtin.set_fact:
+    docker_os: "{{ ansible_distribution | lower }}"
+
+- name: Set Docker repo base URL
+  ansible.builtin.set_fact:
+    docker_repo_url_map:
+      ubuntu: "https://download.docker.com/linux/ubuntu"
+      debian: "https://download.docker.com/linux/debian"
+
+- name: Select Docker repo URL
+  ansible.builtin.set_fact:
+    docker_repo_url: "{{ docker_repo_url_map[docker_os] }}"
+  when: docker_os in docker_repo_url_map
+
+- name: Ensure apt keyrings directory exists
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Download Docker GPG key (ascii)
+  ansible.builtin.get_url:
+    url: "{{ docker_repo_url }}/gpg"
+    dest: /tmp/docker.asc
+    mode: '0644'
+
+- name: Convert Docker GPG key to keyring format
+  ansible.builtin.command: >
+    gpg --dearmor -o /etc/apt/keyrings/docker.gpg /tmp/docker.asc
+  args:
+    creates: /etc/apt/keyrings/docker.gpg
+
+- name: Set correct permissions for Docker keyring
+  ansible.builtin.file:
+    path: /etc/apt/keyrings/docker.gpg
+    mode: '0644'
+
+- name: Map Ubuntu release to Docker supported releases
+  ansible.builtin.set_fact:
+    docker_release_map:
+      # Ubuntu
+      plucky: jammy
+      noble: jammy
+      jammy: jammy
+      focal: focal
+      # Debian
+      trixie: trixie
+      bookworm: bookworm
+      bullseye: bullseye
+
+- name: Set Docker distro release
+  ansible.builtin.set_fact:
+    docker_repo_release: >-
+      {{
+        (ansible_distribution == 'Ubuntu')
+        | ternary(
+            docker_release_map[ansible_distribution_release] | default('jammy'),
+            ansible_distribution_release
+          )
+      }}
+
+- name: Добавить репозиторий Docker
+  ansible.builtin.apt_repository:
+    repo: >-
+      deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.gpg]
+      {{ docker_repo_url }} {{ docker_repo_release }} stable
+    state: present
+
+- name: Обновить кэш apt после добавления репозитория
+  ansible.builtin.apt:
+    update_cache: yes
+
+# - name: Установить Docker
+#   ansible.builtin.apt:
+#     name:
+#       - docker-ce
+#       - docker-ce-cli
+#       - docker-compose-plugin
+#     state: present
+#     update_cache: yes
+
+# - name: Запустить и включить службу Docker
+#   ansible.builtin.systemd:
+#     name: docker
+#     state: started
+#     enabled: yes
+  
+# - name: Убедиться, что группа docker существует
+#   ansible.builtin.group:
+#     name: docker
+#     state: present
+
+# - name: Добавление пользователей в группу docker
+#   ansible.builtin.user:
+#     name: "{{ item }}"
+#     groups: docker
+#     append: yes
+#   loop:
+#     - root
+#     - andrey
+#     - darkneo
+#     - vitali
+#     - techuser

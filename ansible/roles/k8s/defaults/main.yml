@@ -1,0 +1,46 @@
+---
+# Kubernetes
+kubernetes_version: "1.36"
+kubernetes_full_version: "v1.36.4"
+
+kubernetes_apt_keyring: "/etc/apt/keyrings/kubernetes-apt-keyring.gpg"
+
+kubernetes_apt_source: "https://pkgs.k8s.io/core:/stable:/v{{ kubernetes_version }}/deb/"
+
+kubernetes_packages:
+  - kubelet
+  - kubeadm
+  - kubectl
+
+kubernetes_hold_packages:
+  - kubelet
+  - kubeadm
+  - kubectl
+
+
+# containerd
+containerd_config: "/etc/containerd/config.toml"
+containerd_socket: "unix:///run/containerd/containerd.sock"
+
+
+# Networking
+kubernetes_pod_cidr: "10.244.0.0/16"
+
+
+# Cilium
+cilium_cli_version: "0.18.7"
+cilium_cli_arch: "amd64"
+
+
+# OS
+regenerate_machine_id: false
+
+
+# Master
+kubernetes_master_address: "{{ hostvars[groups['k8s_masters'][0]]['ansible_host'] }}"
+kubernetes_api_port: 6443
+
+
+# kubeadm
+kubernetes_init_marker: "/etc/kubernetes/admin.conf"
+kubernetes_kubeconfig: "/etc/kubernetes/admin.conf"

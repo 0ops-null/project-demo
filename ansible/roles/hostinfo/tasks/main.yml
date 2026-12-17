@@ -1,0 +1,14 @@
+---
+- name: Get hostname
+  ansible.builtin.command: hostname
+  register: host_hostname
+
+- name: Get uptime
+  ansible.builtin.command: uptime -p
+  register: host_uptime
+
+- name: Show results
+  ansible.builtin.debug:
+    msg: |
+      Hostname: {{ host_hostname.stdout }}
+      Uptime:   {{ host_uptime.stdout }}

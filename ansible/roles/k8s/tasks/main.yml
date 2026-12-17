@@ -1,0 +1,25 @@
+---
+- name: Prepare operating system
+  ansible.builtin.import_tasks: prepare.yml
+
+- name: Configure containerd
+  ansible.builtin.import_tasks: containerd.yml
+
+- name: Install Kubernetes
+  ansible.builtin.import_tasks: kubernetes.yml
+
+- name: Initialize Kubernetes master
+  ansible.builtin.import_tasks: master.yml
+  when: inventory_hostname in groups['k8s_masters']
+
+- name: Join Kubernetes workers
+  ansible.builtin.import_tasks: workers.yml
+  when: inventory_hostname in groups['k8s_workers']
+
+- name: Label Kubernetes workers
+  ansible.builtin.import_tasks: labels.yml
+  when: inventory_hostname in groups['k8s_masters']
+
+- name: Validate Kubernetes cluster
+  ansible.builtin.import_tasks: validate.yml
+  when: inventory_hostname in groups['k8s_masters']

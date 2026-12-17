@@ -1,0 +1,64 @@
+---
+- name: Check Kubernetes nodes
+  ansible.builtin.command:
+    cmd: kubectl get nodes -o wide
+  environment:
+    KUBECONFIG: /root/.kube/config
+  register: kubernetes_nodes
+  changed_when: false
+
+- name: Display Kubernetes nodes
+  ansible.builtin.debug:
+    var: kubernetes_nodes.stdout_lines
+
+- name: Wait until all Kubernetes nodes are Ready
+  block:
+    - name: Wait 300 seconds for all nodes
+      ansible.builtin.command:
+        cmd: kubectl wait --for=condition=Ready node --all --timeout=300s
+      environment:
+        KUBECONFIG: /root/.kube/config
+      changed_when: false
+
+  rescue:
+    - name: Reboot Kubernetes workers
+      ansible.builtin.reboot:
+        reboot_timeout: 600
+        connect_timeout: 10
+        post_reboot_delay: 10
+      delegate_to: "{{ item }}"
+      loop: "{{ groups['k8s_workers'] }}"
+      become: true
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Wait until all Kubernetes nodes are Ready after reboot
+      ansible.builtin.command:
+        cmd: kubectl wait --for=condition=Ready node --all --timeout=600s
+      environment:
+        KUBECONFIG: /root/.kube/config
+      changed_when: false
+
+- name: Check Cilium status
+  ansible.builtin.command:
+    cmd: cilium status --wait
+  environment:
+    KUBECONFIG: /root/.kube/config
+  register: cilium_status
+  changed_when: false
+
+- name: Display Cilium status
+  ansible.builtin.debug:
+    var: cilium_status.stdout_lines
+
+- name: Get Kubernetes cluster information
+  ansible.builtin.command:
+    cmd: kubectl cluster-info
+  environment:
+    KUBECONFIG: /root/.kube/config
+  register: cluster_info
+  changed_when: false
+
+- name: Display Kubernetes cluster information
+  ansible.builtin.debug:
+    var: cluster_info.stdout_lines

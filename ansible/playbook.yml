@@ -1,0 +1,39 @@
+---
+- hosts: "{{ target_ip | default('all') }}"
+  gather_facts: false
+  become: true
+  pre_tasks:
+    - meta: end_host
+      when: not (ansible_host | default(''))
+  roles:
+  - ssh_known_hosts_update
+
+- hosts: "{{ target_ip | default('all') }}"
+  gather_facts: false
+  become: true
+  pre_tasks:
+    - meta: end_host
+      when: not (ansible_host | default(''))
+    - name: Gather facts manually (only for accesible hosts)
+      ansible.builtin.setup:
+  roles:
+    - update_packages
+    - hostinfo
+    - docker
+    
+- name: Reboot hosts before Kubernetes deployment
+  hosts: "{{ target_ip | default('all') }}"
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Reboot all Linux hosts
+      ansible.builtin.reboot:
+        reboot_timeout: 600
+
+
+- name: Deploy Kubernetes cluster 
+  hosts: all
+  gather_facts: true 
+  become: true 
+  roles: 
+    - k8s

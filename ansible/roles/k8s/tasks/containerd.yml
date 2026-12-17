@@ -1,0 +1,152 @@
+# ============================================================
+# Install containerd
+# ============================================================
+
+- name: Install containerd.io
+  ansible.builtin.apt:
+    name: "{{ containerd_package }}={{ containerd_package_version }}"
+    state: present
+    update_cache: true
+    allow_downgrade: true
+
+# ============================================================
+# Configuration directory
+# ============================================================
+
+- name: Check containerd version
+  ansible.builtin.command:
+    cmd: containerd --version
+  register: containerd_version_check
+  changed_when: false
+
+- name: Ensure containerd directory exists
+  ansible.builtin.file:
+    path: /etc/containerd
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# ============================================================
+# Backup current configuration
+# ============================================================
+
+- name: Check containerd configuration
+  ansible.builtin.stat:
+    path: "{{ containerd_config }}"
+  register: containerd_config_file
+
+- name: Backup containerd configuration
+  ansible.builtin.copy:
+    src: "{{ containerd_config }}"
+    dest: "{{ containerd_config }}.bak"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  when: containerd_config_file.stat.exists
+
+# ============================================================
+# Generate default configuration
+# ============================================================
+
+- name: Generate containerd default configuration
+  ansible.builtin.shell:
+    cmd: "containerd config default > {{ containerd_config }}"
+
+# ============================================================
+# Configure SystemdCgroup
+# ============================================================
+
+- name: Enable SystemdCgroup
+  ansible.builtin.replace:
+    path: "{{ containerd_config }}"
+    regexp: 'SystemdCgroup = false'
+    replace: 'SystemdCgroup = true'
+
+# ============================================================
+# Restart containerd
+# ============================================================
+
+- name: Restart containerd
+  ansible.builtin.systemd:
+    name: containerd
+    state: restarted
+    enabled: true
+    daemon_reload: true
+
+# ============================================================
+# Verify configuration
+# ============================================================
+
+- name: Check containerd configuration
+  ansible.builtin.shell:
+    cmd: "grep -nE 'SystemdCgroup|disabled_plugins' {{ containerd_config }}"
+  register: containerd_config_check
+  changed_when: false
+  failed_when: false
+
+- name: Show containerd configuration
+  ansible.builtin.debug:
+    var: containerd_config_check.stdout
+
+# ============================================================
+# Verify containerd service
+# ============================================================
+
+- name: Check containerd service
+  ansible.builtin.command:
+    cmd: systemctl is-active containerd
+  register: containerd_status
+  changed_when: false
+  failed_when: containerd_status.stdout | trim != "active"
+
+- name: Show containerd status
+  ansible.builtin.debug:
+    msg: "containerd is {{ containerd_status.stdout | trim }}"
+
+# ============================================================
+# Verify containerd CRI plugins
+# ============================================================
+
+- name: Check containerd CRI plugins
+  ansible.builtin.command:
+    cmd: ctr --address /run/containerd/containerd.sock plugins ls
+  register: containerd_plugins
+  changed_when: false
+
+- name: Show containerd plugins
+  ansible.builtin.debug:
+    var: containerd_plugins.stdout
+
+# ============================================================
+# Verify containerd version
+# ============================================================
+
+- name: Get installed containerd version
+  ansible.builtin.command:
+    cmd: containerd --version
+  register: containerd_installed_version
+  changed_when: false
+
+- name: Show installed containerd version
+  ansible.builtin.debug:
+    msg: "{{ containerd_installed_version.stdout }}"
+
+# ============================================================
+# Verify SystemdCgroup
+# ============================================================
+
+- name: Check SystemdCgroup
+  ansible.builtin.command:
+    cmd: >
+      grep -A8 -B3
+      'SystemdCgroup'
+      {{ containerd_config }}
+  register: containerd_cgroup
+  changed_when: false
+  failed_when: false
+
+- name: Show containerd configuration
+  ansible.builtin.debug:
+    var: containerd_cgroup.stdout

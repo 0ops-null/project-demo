@@ -1,0 +1,23 @@
+---
+- name: Get worker node information
+  ansible.builtin.command:
+    cmd: kubectl get node {{ item }} -o json
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  loop: "{{ groups['k8s_workers'] }}"
+  register: worker_nodes
+  changed_when: false
+
+- name: Label Kubernetes workers
+  ansible.builtin.command:
+    cmd: >
+      kubectl label node {{ item.item }}
+      node-role.kubernetes.io/worker=""
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  loop: "{{ worker_nodes.results }}"
+  when:
+    - "'node-role.kubernetes.io/worker' not in
+       ((item.stdout | from_json).metadata.labels | default({}))"
+  changed_when: true
+

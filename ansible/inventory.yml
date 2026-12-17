@@ -1,0 +1,30 @@
+all:
+  children:
+    k8s_masters:
+      hosts:
+        k8s-master-1:
+          ansible_host: 10.77.165.10
+          ansible_secondary_ips: []
+          ansible_hostname: k8s-master-1
+          ansible_os: ubuntu25-srv-template
+          ansible_ssh_port: 22
+    k8s_workers:
+      hosts:
+        k8s-worker-1:
+          ansible_host: 10.77.165.11
+          ansible_secondary_ips: []
+          ansible_hostname: k8s-worker-1
+          ansible_os: ubuntu25-srv-template
+          ansible_ssh_port: 22
+        k8s-worker-2:
+          ansible_host: 10.77.165.12
+          ansible_secondary_ips: []
+          ansible_hostname: k8s-worker-2
+          ansible_os: ubuntu25-srv-template
+          ansible_ssh_port: 22
+        k8s-worker-3:
+          ansible_host: 10.77.165.13
+          ansible_secondary_ips: []
+          ansible_hostname: k8s-worker-3
+          ansible_os: ubuntu25-srv-template
+          ansible_ssh_port: 22

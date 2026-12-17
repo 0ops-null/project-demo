@@ -1,0 +1,98 @@
+- name: Wait for apt lock to be released
+  shell: |
+    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 \
+       || fuser /var/lib/apt/lists/lock >/dev/null 2>&1 \
+       || fuser /var/cache/apt/archives/lock >/dev/null 2>&1; do
+      echo "Waiting for apt locks..."
+      sleep 10
+    done
+  changed_when: false
+
+- name: Ensure dpkg is configured
+  ansible.builtin.command: dpkg --configure -a
+  changed_when: false
+  failed_when: false
+
+- name: Fix mb Docker repo conflicts
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/apt/sources.list.d/docker.list
+    - /etc/apt/sources.list.d/docker.sources
+
+- name: Wait for apt lock to be released
+  shell: |
+    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 \
+       || fuser /var/lib/apt/lists/lock >/dev/null 2>&1 \
+       || fuser /var/cache/apt/archives/lock >/dev/null 2>&1; do
+      echo "Waiting for apt locks..."
+      sleep 10
+    done
+  changed_when: false
+
+- name: Clean APT cache
+  ansible.builtin.apt:
+    autoclean: yes
+    autoremove: yes
+  retries: 5
+  delay: 10
+  register: apt_clean
+  until: apt_clean is succeeded
+
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: yes
+  retries: 5
+  delay: 10
+  register: apt_cache
+  until: apt_cache is succeeded
+
+- name: Fix broken packages
+  ansible.builtin.shell: DEBIAN_FRONTEND=noninteractive apt-get --fix-broken install -y
+  register: fix_broken_result 
+  changed_when: "'0 upgraded, 0 newly installed' not in fix_broken_result.stdout" 
+  failed_when: false
+
+- name: Check apt health
+  ansible.builtin.shell: apt-get check
+  register: apt_check
+  failed_when: false
+  changed_when: false
+
+- name: Upgrade packages
+  ansible.builtin.apt:
+    upgrade: dist
+  register: upgrade_result
+  retries: 3
+  delay: 10
+  until: upgrade_result is succeeded
+  when: apt_check.rc == 0
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+
+- name: Wait for apt lock to be released
+  shell: |
+    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 \
+       || fuser /var/lib/apt/lists/lock >/dev/null 2>&1 \
+       || fuser /var/cache/apt/archives/lock >/dev/null 2>&1; do
+      echo "Waiting for apt locks..."
+      sleep 10
+    done
+  changed_when: false
+
+- name: Cleanup unused packages
+  ansible.builtin.command:
+    cmd: apt-get autoremove -y --purge
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  register: cleanup_result
+  changed_when: "'0 to remove' not in cleanup_result.stdout"
+  retries: 3
+  delay: 30
+  until: cleanup_result is succeeded
+
+- name: Clean apt cache
+  ansible.builtin.apt:
+    autoclean: true
+    lock_timeout: 300
